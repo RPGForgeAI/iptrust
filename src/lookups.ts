@@ -34,12 +34,18 @@ export interface AsnInfo {
 }
 
 /**
- * The autonomous system an address belongs to, over Team Cymru's public DNS whois: one TXT lookup
- * for the AS number, a second for its name. Free, keyless, and cached by the resolver.
+ * The autonomous system an address belongs to: Team Cymru's public DNS whois, then RIPEstat when
+ * Cymru has no answer. A known home ISP is recognised by its AS number, so one source failing must
+ * not leave the scorer reading the block without it.
  *
- * Null on any failure: the scorer reads null as "nothing known", never as a verdict.
+ * Null when both fail: the scorer reads null as "nothing known", never as a verdict.
  */
 export async function lookupAsn(ip: string): Promise<AsnInfo | null> {
+  return (await cymruAsn(ip)) ?? (await ripestatAsn(ip));
+}
+
+/** One TXT lookup for the AS number, a second for its name. Free, keyless, cached by the resolver. */
+async function cymruAsn(ip: string): Promise<AsnInfo | null> {
   const origin = cymruOriginName(ip);
   if (!origin) return null;
   try {
@@ -53,6 +59,28 @@ export async function lookupAsn(ip: string): Promise<AsnInfo | null> {
     const nameRecords = await dns.resolveTxt(`AS${number}.asn.cymru.com`);
     const parts = nameRecords[0]?.join('').split('|') ?? [];
     return { number, name: parts[4]?.trim() ?? '', country: parts[1]?.trim() ?? '' };
+  } catch {
+    return null;
+  }
+}
+
+interface PrefixOverview {
+  data?: { asns?: Array<{ asn?: number; holder?: string }> };
+}
+
+/** RIPEstat's prefix overview: the origin AS and its holder name. It carries no country. */
+async function ripestatAsn(ip: string): Promise<AsnInfo | null> {
+  const address = normalizeIp(ip);
+  if (!address) return null;
+  try {
+    const response = await fetch(
+      `https://stat.ripe.net/data/prefix-overview/data.json?resource=${address}&sourceapp=iptrust`,
+      { signal: AbortSignal.timeout(5_000) },
+    );
+    if (!response.ok) return null;
+    const first = ((await response.json()) as PrefixOverview).data?.asns?.[0];
+    if (!first?.asn) return null;
+    return { number: String(first.asn), name: first.holder ?? '', country: '' };
   } catch {
     return null;
   }

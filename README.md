@@ -59,6 +59,8 @@ The default threshold is 5. Only a Tor exit, a hosting network or a crowded bloc
 
 A big mobile carrier is never counted as hosting, even when a list says it is. Carriers are recognised by APNIC's estimate of how many people use each network, so a carrier with millions of users stays clean.
 
+A few small home ISPs look like hosting to every public source: WNet in Argentina (AS52465) is on bad-asn-list and has "Hosting" in its name. These are built in as home ISPs, and `homeAsns` adds your own. The verdict says `home ISP (AS52465 - WNet Internet y Hosting, AR) (+0)` and the network rules are skipped.
+
 iCloud Private Relay exits sit on Akamai, Cloudflare and Fastly addresses that look like hosting and are shared by thousands of iPhone users. For an address on Apple's published list, the network, reverse DNS and per-address rules are skipped and the verdict says `iCloud Private Relay exit (+0)`. The header, timezone, email and site-wide rules still apply.
 
 ## Options
@@ -69,6 +71,8 @@ createIpTrust({
   contact: 'myapp (+https://example.com)', // sent to PeeringDB, as its docs ask
   history, // counts of earlier events; without it the block, address and burst rules are skipped
   disposableDomains: ['my-own-list.example'], // added to the built-in throwaway domains
+  homeAsns: ['64500'], // home ISPs the lists call hosting, added to the built-in ones
+  headers: false, // no HTTP headers to read (a game login, SSH, mail): skip the user-agent and Accept-Language rules
   lookups: { asn, ptr, rdapHost, hostingAsns, eyeballAsns, contentAsns, privateRelay, torExit }, // replace any lookup
 });
 ```
@@ -114,9 +118,9 @@ Treat a verdict as a reason to hold something back, like a free trial, a higher 
 
 ## Data
 
-Every lookup goes to free, public sources at runtime. Nothing is bundled except a short list of throwaway email domains.
+Every lookup goes to free, public sources at runtime. Nothing is bundled except a short list of throwaway email domains and the home ISPs above.
 
-- AS number and name: [Team Cymru](https://www.team-cymru.com/ip-asn-mapping)'s DNS whois
+- AS number and name: [Team Cymru](https://www.team-cymru.com/ip-asn-mapping)'s DNS whois, or [RIPEstat](https://stat.ripe.net/docs/data-api/) when Cymru has no answer
 - Block registration: ARIN's [RDAP](https://www.arin.net/resources/registry/whois/rdap/) (it redirects to the other registries)
 - Hosting networks: [bad-asn-list](https://github.com/brianhama/bad-asn-list)
 - Self-declared content networks: [PeeringDB](https://www.peeringdb.com)

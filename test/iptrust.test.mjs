@@ -176,3 +176,38 @@ test('range sets match inside blocks only, in both families', () => {
   assert.equal(set.has('9.9.9.10'), false);
   assert.equal(set.has('not an ip'), false);
 });
+
+test('a known home ISP is never scored as hosting', async () => {
+  const wnet = { number: '52465', name: 'AS52465 - WNet Internet y Hosting, AR', country: 'AR' };
+  const trust = createIpTrust({
+    lookups: offline({ asn: wnet, hosting: ['52465'], rdap: true, ptr: 'host.hosting.example' }),
+  });
+  const verdict = await trust.score(visit({ timezone: 'America/Argentina/Buenos_Aires' }));
+  assert.equal(verdict.score, 0);
+  assert.equal(verdict.signals[0], 'home ISP (AS52465 - WNet Internet y Hosting, AR) (+0)');
+});
+
+test('homeAsns adds a caller-known home ISP', async () => {
+  const isp = { number: '64500', name: 'SMALL-HOSTING-AND-FIBER', country: 'US' };
+  const lookups = offline({ asn: isp });
+  assert.equal((await createIpTrust({ lookups }).score(visit())).risky, true);
+  assert.equal((await createIpTrust({ lookups, homeAsns: ['64500'] }).score(visit())).score, 0);
+});
+
+test('headers: false scores a headerless login on its network alone', async () => {
+  const login = { ip: '73.12.34.56' };
+  assert.equal((await createIpTrust({ lookups: offline() }).score(login)).score, 5);
+  const game = createIpTrust({ lookups: offline(), headers: false });
+  assert.equal((await game.score(login)).score, 0);
+  const vps = createIpTrust({
+    lookups: offline({ asn: CLOUD, hosting: ['16509'] }),
+    headers: false,
+  });
+  assert.equal((await vps.score(login)).risky, true);
+});
+
+test('a network name that starts with its number is not repeated', async () => {
+  const named = { number: '64501', name: 'AS64501 - Example Hosting, US', country: 'US' };
+  const verdict = await createIpTrust({ lookups: offline({ asn: named }) }).score(visit());
+  assert.match(verdict.signals[0], /^hosting network \(AS64501 - Example Hosting, US\)/);
+});

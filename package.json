@@ -1,6 +1,6 @@
 {
   "name": "iptrust",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Tell a real home or mobile connection from a server, VPN, proxy, Tor exit or account farm. No API keys, no database downloads: ASN, registry, reverse DNS and public network lists.",
   "type": "module",
   "license": "MIT",

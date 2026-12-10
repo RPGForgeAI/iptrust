@@ -176,3 +176,12 @@ export const DISPOSABLE_EMAIL: ReadonlySet<string> = new Set([
   'inboxbear.com',
   'tempr.email',
 ]);
+
+/**
+ * Home ISPs that the public hosting signals misread. Each one is a real consumer network that a
+ * list or its own AS name calls hosting, and that is too small to clear the carrier user floor.
+ */
+export const HOME_ASNS: readonly string[] = [
+  // WNet Internet y Hosting, AR: a home ISP with about 100,000 users, named "Hosting" and on bad-asn-list.
+  '52465',
+];

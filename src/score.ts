@@ -1,5 +1,5 @@
 import { normalizeIp, subnetKey } from './address.js';
-import { DISPOSABLE_EMAIL, TIMEZONE_REGION } from './data.js';
+import { DISPOSABLE_EMAIL, HOME_ASNS, TIMEZONE_REGION } from './data.js';
 import { networkLists } from './lists.js';
 import {
   HOSTING_ASN_NAME,
@@ -64,6 +64,11 @@ export interface IpTrustOptions {
   contact?: string;
   /** Added to the built-in throwaway inbox domains. */
   disposableDomains?: Iterable<string>;
+  /** AS numbers you know are home ISPs, added to the built-in ones: never scored as hosting. */
+  homeAsns?: Iterable<string>;
+  /** Set false when scoring connections that carry no HTTP headers (a game login, SSH, mail):
+   * the user-agent and Accept-Language rules are skipped. Default true. */
+  headers?: boolean;
   /** Replace any network lookup, for tests or your own data. */
   lookups?: Partial<Lookups>;
 }
@@ -94,7 +99,12 @@ export function createIpTrust(options: IpTrustOptions = {}): IpTrust {
     ...options.lookups,
   };
   const disposable = new Set([...DISPOSABLE_EMAIL, ...(options.disposableDomains ?? [])]);
+  const home = new Set([...HOME_ASNS, ...(options.homeAsns ?? [])]);
+  const headers = options.headers ?? true;
   const history = options.history;
+  // Cymru names often start with the number already: "AS52465 - WNet Internet y Hosting, AR".
+  const network = (asn: AsnInfo) =>
+    asn.name.startsWith(`AS${asn.number} `) ? asn.name : `AS${asn.number} ${asn.name}`;
 
   async function score(input: ScoreInput): Promise<Verdict> {
     const ip = normalizeIp(input.ip) ?? input.ip;
@@ -113,12 +123,15 @@ export function createIpTrust(options: IpTrustOptions = {}): IpTrust {
 
     // 1. Who owns the address. Matched by AS number, never by operator name alone, and a listed AS
     // with millions of measured users is a carrier whatever the list says (it lists MTN Nigeria).
+    // A known home ISP skips every network rule, the registry one included: its records name it too.
     const asn = await look.asn(ip);
-    if (!relay) {
+    const homeIsp = asn !== null && home.has(asn.number);
+    if (homeIsp) signals.push(`home ISP (${network(asn)}) (+0)`);
+    if (!relay && !homeIsp) {
       const carrier = asn !== null && (await look.eyeballAsns()).has(asn.number);
       const listed = asn !== null && !carrier && (await look.hostingAsns()).has(asn.number);
       const named = asn !== null && !carrier && HOSTING_ASN_NAME.test(asn.name);
-      if (listed || named) add(5, `hosting network (AS${asn?.number} ${asn?.name})`);
+      if (asn && (listed || named)) add(5, `hosting network (${network(asn)})`);
       // The registry check is not gated on the carrier veto: it reads the block, which catches EC2
       // space announced from a carrier's AS while that carrier's own subscriber blocks stay clean.
       else if (await look.rdapHost(ip)) add(5, 'registry names this block as hosting');
@@ -145,10 +158,12 @@ export function createIpTrust(options: IpTrustOptions = {}): IpTrust {
     }
 
     // 5. A person on a web page is using a browser, and browsers send Accept-Language.
-    const ua = input.userAgent?.trim() ?? '';
-    if (!ua) add(3, 'no user-agent');
-    else if (!/mozilla|safari|chrome|firefox|edge/i.test(ua)) add(3, 'non-browser user-agent');
-    if (!input.acceptLanguage) add(2, 'no accept-language');
+    if (headers) {
+      const ua = input.userAgent?.trim() ?? '';
+      if (!ua) add(3, 'no user-agent');
+      else if (!/mozilla|safari|chrome|firefox|edge/i.test(ua)) add(3, 'non-browser user-agent');
+      if (!input.acceptLanguage) add(2, 'no accept-language');
+    }
 
     // 6. Browser clock and address on different continents: a tiebreaker, never a reason alone.
     if (asn?.country && input.timezone) {
