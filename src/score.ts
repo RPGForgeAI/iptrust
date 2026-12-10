@@ -49,6 +49,10 @@ export interface Lookups {
   hostingAsns(): Promise<Set<string>>;
   eyeballAsns(): Promise<Set<string>>;
   contentAsns(): Promise<Set<string>>;
+  /** The address is an iCloud Private Relay exit. */
+  privateRelay(ip: string): Promise<boolean>;
+  /** The address is a Tor exit. */
+  torExit(ip: string): Promise<boolean>;
 }
 
 export interface IpTrustOptions {
@@ -72,8 +76,8 @@ export interface IpTrust {
 }
 
 /**
- * Every rule is worth less than the default threshold except a hosting network and a crowded
- * block, so a risky verdict means a rented server, a filling block, or two things agreeing.
+ * Every rule is worth less than the default threshold except a Tor exit, a hosting network and a
+ * crowded block, so a risky verdict means one of those, or two things agreeing.
  */
 export function createIpTrust(options: IpTrustOptions = {}): IpTrust {
   const threshold = options.threshold ?? 5;
@@ -85,6 +89,8 @@ export function createIpTrust(options: IpTrustOptions = {}): IpTrust {
     hostingAsns: lists.hostingAsns,
     eyeballAsns: lists.eyeballAsns,
     contentAsns: lists.contentAsns,
+    privateRelay: async (ip) => (await lists.privateRelay()).has(ip),
+    torExit: async (ip) => (await lists.torExits()).has(ip),
     ...options.lookups,
   };
   const disposable = new Set([...DISPOSABLE_EMAIL, ...(options.disposableDomains ?? [])]);
@@ -99,24 +105,32 @@ export function createIpTrust(options: IpTrustOptions = {}): IpTrust {
       signals.push(`${reason} (+${points})`);
     };
 
+    // A Private Relay exit is a CDN address shared by thousands of real iPhone users: the network
+    // and address rules below would read the CDN, not the person, so they are skipped.
+    const relay = await look.privateRelay(ip);
+    if (relay) signals.push('iCloud Private Relay exit (+0)');
+    if (await look.torExit(ip)) add(5, 'Tor exit');
+
     // 1. Who owns the address. Matched by AS number, never by operator name alone, and a listed AS
     // with millions of measured users is a carrier whatever the list says (it lists MTN Nigeria).
     const asn = await look.asn(ip);
-    const carrier = asn !== null && (await look.eyeballAsns()).has(asn.number);
-    const listed = asn !== null && !carrier && (await look.hostingAsns()).has(asn.number);
-    const named = asn !== null && !carrier && HOSTING_ASN_NAME.test(asn.name);
-    if (listed || named) add(5, `hosting network (AS${asn?.number} ${asn?.name})`);
-    // The registry check is not gated on the carrier veto: it reads the block, which catches EC2
-    // space announced from a carrier's AS while that carrier's own subscriber blocks stay clean.
-    else if (await look.rdapHost(ip)) add(5, 'registry names this block as hosting');
-    else if (asn && (await look.contentAsns()).has(asn.number))
-      add(5, `network self-declared as content/hosting (AS${asn.number})`);
+    if (!relay) {
+      const carrier = asn !== null && (await look.eyeballAsns()).has(asn.number);
+      const listed = asn !== null && !carrier && (await look.hostingAsns()).has(asn.number);
+      const named = asn !== null && !carrier && HOSTING_ASN_NAME.test(asn.name);
+      if (listed || named) add(5, `hosting network (AS${asn?.number} ${asn?.name})`);
+      // The registry check is not gated on the carrier veto: it reads the block, which catches EC2
+      // space announced from a carrier's AS while that carrier's own subscriber blocks stay clean.
+      else if (await look.rdapHost(ip)) add(5, 'registry names this block as hosting');
+      else if (asn && (await look.contentAsns()).has(asn.number))
+        add(5, `network self-declared as content/hosting (AS${asn.number})`);
 
-    // 2. Reverse DNS naming a host. Only a positive match scores: clouds and ISPs alike often have none.
-    const ptr = await look.ptr(ip);
-    if (ptr !== null && HOSTING_PTR.test(ptr)) add(3, `hosting reverse DNS (${ptr})`);
+      // 2. Reverse DNS naming a host. Only a positive match scores: clouds and ISPs alike often have none.
+      const ptr = await look.ptr(ip);
+      if (ptr !== null && HOSTING_PTR.test(ptr)) add(3, `hosting reverse DNS (${ptr})`);
+    }
 
-    if (history) {
+    if (history && !relay) {
       // 3. A farm gets a block and hands out neighbours; per-address counts miss that.
       const subnet = subnetKey(ip);
       if (subnet) {

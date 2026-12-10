@@ -15,7 +15,7 @@ export function normalizeIp(ip: string): string | null {
 }
 
 /** An IPv6 address as its eight groups, each four hex digits, or null when it does not parse. */
-function expandIpv6(ip: string): string[] | null {
+export function expandIpv6(ip: string): string[] | null {
   if (!isIPv6(ip)) return null;
   let text = ip.toLowerCase();
   // A dotted IPv4 tail (`::ffff:1.2.3.4`, `64:ff9b::1.2.3.4`) is two groups written in decimal.

@@ -1,10 +1,16 @@
+import { normalizeIp } from './address.js';
+import { rangeSet, type RangeSet } from './ranges.js';
+
 /**
- * The three public network lists, downloaded and refreshed off the request path: which autonomous
- * systems sell servers (a maintained bad-ASN list), which declare themselves content networks
- * (PeeringDB), and which carry millions of real users (APNIC's population estimates).
+ * The public network lists, downloaded and refreshed off the request path: which autonomous systems
+ * sell servers (a maintained bad-ASN list), which declare themselves content networks (PeeringDB),
+ * which carry millions of real users (APNIC's population estimates), which addresses are iCloud
+ * Private Relay exits (Apple) and which are Tor exits (the Tor Project).
  */
 
 const LIST_TTL_MS = 24 * 60 * 60 * 1000;
+/** Tor exits come and go within hours. */
+const TOR_TTL_MS = 60 * 60 * 1000;
 const LIST_REFRESH_EVERY_MS = 12 * 60 * 60 * 1000;
 
 /** How long a list that failed to load is left alone before a score may start another download. */
@@ -14,15 +20,19 @@ const LIST_RETRY_AFTER_MS = 10 * 60 * 1000;
 const COLD_LIST_WAIT_MS = 3_000;
 
 /**
- * A downloaded set that refreshes itself.
+ * A downloaded list that refreshes itself.
  *
- * `get` never waits on a stale set (it answers with it while a refresh runs) and waits at most
+ * `get` never waits on a stale list (it answers with it while a refresh runs) and waits at most
  * COLD_LIST_WAIT_MS for one that has never loaded, since a request is waiting on it. A load that
- * comes back empty keeps the previous set: yesterday's answer beats none. A set that has never
+ * comes back empty keeps the previous list: yesterday's answer beats none. A list that has never
  * loaded is retried at most once per LIST_RETRY_AFTER_MS. `load` must not throw.
  */
-function refreshingSet(load: () => Promise<Set<string>>) {
-  let current: Set<string> | null = null;
+function refreshing<T extends { size: number }>(
+  load: () => Promise<T>,
+  empty: T,
+  ttl = LIST_TTL_MS,
+) {
+  let current: T | null = null;
   let fetchedAt = 0;
   let inFlight: Promise<void> | null = null;
   let lastAttemptAt = 0;
@@ -31,9 +41,9 @@ function refreshingSet(load: () => Promise<Set<string>>) {
   const refresh = (): Promise<void> => {
     if (!inFlight) lastAttemptAt = Date.now();
     inFlight ??= load()
-      .then((set) => {
-        if (set.size > 0) {
-          current = set;
+      .then((list) => {
+        if (list.size > 0) {
+          current = list;
           fetchedAt = Date.now();
         }
       })
@@ -43,12 +53,12 @@ function refreshingSet(load: () => Promise<Set<string>>) {
     return inFlight;
   };
 
-  const get = async (): Promise<Set<string>> => {
+  const get = async (): Promise<T> => {
     if (current) {
-      if (Date.now() - fetchedAt >= LIST_TTL_MS) void refresh();
+      if (Date.now() - fetchedAt >= ttl) void refresh();
       return current;
     }
-    if (!inFlight && Date.now() - lastAttemptAt < LIST_RETRY_AFTER_MS) return new Set();
+    if (!inFlight && Date.now() - lastAttemptAt < LIST_RETRY_AFTER_MS) return empty;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
       refresh(),
@@ -57,7 +67,7 @@ function refreshingSet(load: () => Promise<Set<string>>) {
       }),
     ]);
     clearTimeout(timer);
-    return current ?? new Set();
+    return current ?? empty;
   };
 
   return { get, refresh };
@@ -77,6 +87,8 @@ const APNIC_POP_URL = 'https://stats.labs.apnic.net/cgi-bin/aspop?f=j';
 const ASN_LIST_URL =
   'https://raw.githubusercontent.com/brianhama/bad-asn-list/master/bad-asn-list.csv';
 const PEERINGDB_URL = 'https://www.peeringdb.com/api/net?fields=asn,info_type';
+const PRIVATE_RELAY_URL = 'https://mask-api.icloud.com/egress-ip-ranges.csv';
+const TOR_EXITS_URL = 'https://check.torproject.org/torbulkexitlist';
 
 export interface NetworkLists {
   /** AS numbers a maintained list names as hosting providers. Third-party data with mistakes in it. */
@@ -85,22 +97,30 @@ export interface NetworkLists {
   eyeballAsns(): Promise<Set<string>>;
   /** AS numbers whose operators register as "Content" in PeeringDB: server-rental businesses. */
   contentAsns(): Promise<Set<string>>;
-  /** Load all three now and every twelve hours after; returns a function that stops the timer. */
+  /** Apple's published iCloud Private Relay exits: many real people behind each address. */
+  privateRelay(): Promise<RangeSet>;
+  /** Addresses the Tor Project lists as exit relays. */
+  torExits(): Promise<Set<string>>;
+  /** Load every list now and every twelve hours after; returns a function that stops the timer. */
   warm(): () => void;
 }
 
 /** `contact` identifies the caller to PeeringDB, as its docs ask of automated clients. */
 export function networkLists(contact: string): NetworkLists {
-  const eyeball = refreshingSet(fetchEyeballAsns);
-  const hosting = refreshingSet(fetchHostingAsns);
-  const content = refreshingSet(() => fetchContentAsns(contact));
+  const eyeball = refreshing(fetchEyeballAsns, new Set<string>());
+  const hosting = refreshing(fetchHostingAsns, new Set<string>());
+  const content = refreshing(() => fetchContentAsns(contact), new Set<string>());
+  const relay = refreshing(fetchPrivateRelay, rangeSet([]));
+  const tor = refreshing(fetchTorExits, new Set<string>(), TOR_TTL_MS);
+  const all = [eyeball, hosting, content, relay, tor];
   return {
     hostingAsns: hosting.get,
     eyeballAsns: eyeball.get,
     contentAsns: content.get,
+    privateRelay: relay.get,
+    torExits: tor.get,
     warm() {
-      const refreshAll = () =>
-        void Promise.all([eyeball.refresh(), hosting.refresh(), content.refresh()]);
+      const refreshAll = () => void Promise.all(all.map((list) => list.refresh()));
       refreshAll();
       const timer = setInterval(refreshAll, LIST_REFRESH_EVERY_MS);
       timer.unref();
@@ -164,6 +184,32 @@ async function fetchContentAsns(contact: string): Promise<Set<string>> {
     const body = (await response.json()) as { data?: Array<{ asn?: number; info_type?: string }> };
     for (const net of body.data ?? []) {
       if (net.asn && /^content$/i.test((net.info_type ?? '').trim())) set.add(String(net.asn));
+    }
+  } catch {
+    // empty set, see above
+  }
+  return set;
+}
+
+/** One block per line, `172.224.226.0/27,US,US-CA,Los Angeles,`; about 285k blocks, 12 MB. */
+async function fetchPrivateRelay(): Promise<RangeSet> {
+  try {
+    const response = await fetch(PRIVATE_RELAY_URL, { signal: AbortSignal.timeout(120_000) });
+    if (!response.ok) return rangeSet([]);
+    return rangeSet((await response.text()).split('\n').map((line) => line.split(',')[0] ?? ''));
+  } catch {
+    return rangeSet([]);
+  }
+}
+
+async function fetchTorExits(): Promise<Set<string>> {
+  const set = new Set<string>();
+  try {
+    const response = await fetch(TOR_EXITS_URL, { signal: AbortSignal.timeout(30_000) });
+    if (!response.ok) return set;
+    for (const line of (await response.text()).split('\n')) {
+      const ip = normalizeIp(line);
+      if (ip) set.add(ip);
     }
   } catch {
     // empty set, see above

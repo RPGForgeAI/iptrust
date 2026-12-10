@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createIpTrust, memoryHistory, normalizeIp, subnetKey } from '../src/index.ts';
+import { rangeSet } from '../src/ranges.ts';
 
 const BROWSER = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0 Safari/537.36';
 const HOME = { number: '7922', name: 'COMCAST-7922, US', country: 'US' };
@@ -14,6 +15,8 @@ function offline({
   hosting = [],
   eyeball = [],
   content = [],
+  relay = false,
+  tor = false,
 } = {}) {
   return {
     asn: async () => asn,
@@ -22,6 +25,8 @@ function offline({
     hostingAsns: async () => new Set(hosting),
     eyeballAsns: async () => new Set(eyeball),
     contentAsns: async () => new Set(content),
+    privateRelay: async () => relay,
+    torExit: async () => tor,
   };
 }
 
@@ -122,4 +127,52 @@ test('IPv6 addresses normalise and share a /48 however they are written', () => 
   assert.equal(subnetKey('2001:db8::1'), '2001:db8:0::/48');
   assert.equal(subnetKey('2001:0DB8:0:0::7'), '2001:db8:0::/48');
   assert.equal(subnetKey('1.2.3.4'), '1.2.3.0/24');
+});
+
+test('a Private Relay exit is not read as its CDN or its crowd', async () => {
+  const cloudflare = { number: '13335', name: 'CLOUDFLARENET, US', country: 'US' };
+  const history = memoryHistory();
+  for (let i = 0; i < 6; i++) history.record('104.28.1.1');
+  const lookups = offline({
+    asn: cloudflare,
+    content: ['13335'],
+    ptr: 'cloud.example',
+    relay: true,
+  });
+  const verdict = await createIpTrust({ lookups, history }).score(visit({ ip: '104.28.1.1' }));
+  assert.equal(verdict.score, 0);
+  assert.deepEqual(verdict.signals, ['iCloud Private Relay exit (+0)']);
+  assert.equal(verdict.asn?.number, '13335');
+});
+
+test('a relay exit still answers for its headers', async () => {
+  const trust = createIpTrust({ lookups: offline({ relay: true }) });
+  assert.equal((await trust.score({ ip: '104.28.1.1' })).risky, true);
+});
+
+test('a Tor exit is risky on its own, even on a home network', async () => {
+  const verdict = await createIpTrust({ lookups: offline({ tor: true }) }).score(visit());
+  assert.equal(verdict.risky, true);
+  assert.deepEqual(verdict.signals, ['Tor exit (+5)']);
+});
+
+test('range sets match inside blocks only, in both families', () => {
+  const set = rangeSet([
+    '172.224.226.0/27',
+    '172.224.226.32/27',
+    '2a02:26f7:d148:8a86::/64',
+    '9.9.9.9',
+    'junk',
+    '10.0.0.0/33',
+  ]);
+  assert.equal(set.size, 3);
+  assert.equal(set.has('172.224.226.0'), true);
+  assert.equal(set.has('172.224.226.63'), true);
+  assert.equal(set.has('172.224.226.64'), false);
+  assert.equal(set.has('::ffff:172.224.226.5'), true);
+  assert.equal(set.has('2a02:26f7:d148:8a86:ffff:ffff:ffff:ffff'), true);
+  assert.equal(set.has('2a02:26f7:d148:8a87::'), false);
+  assert.equal(set.has('9.9.9.9'), true);
+  assert.equal(set.has('9.9.9.10'), false);
+  assert.equal(set.has('not an ip'), false);
 });

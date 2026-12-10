@@ -2,7 +2,7 @@
 
 **Is this a person at home, or a server pretending to be one?**
 
-`iptrust` scores an IP address, plus the headers your request already has, for the signs of a VPS, a VPN or proxy exit, or an account farm. You don't need API keys, a paid service, or a database file to download and keep updated. It reads public data: who owns the address (ASN), what the regional registry says the block is for, its reverse DNS, and three public network lists that it refreshes itself.
+`iptrust` scores an IP address, plus the headers your request already has, for the signs of a VPS, a VPN or proxy exit, or an account farm. You don't need API keys, a paid service, or a database file to download and keep updated. It reads public data: who owns the address (ASN), what the regional registry says the block is for, its reverse DNS, and five public lists that it refreshes itself.
 
 ```js
 import { createIpTrust } from 'iptrust';
@@ -40,6 +40,7 @@ Node 20 or later. No dependencies.
 
 | Sign                                                                  | Points |
 | --------------------------------------------------------------------- | -----: |
+| The address is a Tor exit                                             |      5 |
 | The address belongs to a hosting network (by AS number or AS name)    |      5 |
 | The registry record names the block as hosting or cloud               |      5 |
 | The network declares itself a content or hosting network on PeeringDB |      5 |
@@ -54,9 +55,11 @@ Node 20 or later. No dependencies.
 | Throwaway email domain                                                |      4 |
 | 30+ events site-wide in the last hour                                 |      3 |
 
-The default threshold is 5. Only a hosting network or a crowded block reaches it alone; every other sign is worth less, so a `risky` verdict means the address is a rented server, a farm is filling a block, or at least two separate signs agreed. Signs like a VPN, a university network, mobile CGNAT or a traveller's timezone each happen to real people, and one of them on its own won't push someone over the threshold.
+The default threshold is 5. Only a Tor exit, a hosting network or a crowded block reaches it alone; every other sign is worth less, so a `risky` verdict means the address is a rented server, a farm is filling a block, or at least two separate signs agreed. Signs like a VPN, a university network, mobile CGNAT or a traveller's timezone each happen to real people, and one of them on its own won't push someone over the threshold.
 
 A big mobile carrier is never counted as hosting, even when a list says it is. Carriers are recognised by APNIC's estimate of how many people use each network, so a carrier with millions of users stays clean.
+
+iCloud Private Relay exits sit on Akamai, Cloudflare and Fastly addresses that look like hosting and are shared by thousands of iPhone users. For an address on Apple's published list, the network, reverse DNS and per-address rules are skipped and the verdict says `iCloud Private Relay exit (+0)`. The header, timezone, email and site-wide rules still apply.
 
 ## Options
 
@@ -66,7 +69,7 @@ createIpTrust({
   contact: 'myapp (+https://example.com)', // sent to PeeringDB, as its docs ask
   history, // counts of earlier events; without it the block, address and burst rules are skipped
   disposableDomains: ['my-own-list.example'], // added to the built-in throwaway domains
-  lookups: { asn, ptr, rdapHost, hostingAsns, eyeballAsns, contentAsns }, // replace any lookup
+  lookups: { asn, ptr, rdapHost, hostingAsns, eyeballAsns, contentAsns, privateRelay, torExit }, // replace any lookup
 });
 ```
 
@@ -118,6 +121,8 @@ Every lookup goes to free, public sources at runtime. Nothing is bundled except 
 - Hosting networks: [bad-asn-list](https://github.com/brianhama/bad-asn-list)
 - Self-declared content networks: [PeeringDB](https://www.peeringdb.com)
 - Users per network: [APNIC's AS population estimates](https://stats.labs.apnic.net/aspop)
+- iCloud Private Relay exits: [Apple's egress list](https://developer.apple.com/support/prepare-your-network-for-icloud-private-relay/)
+- Tor exits: [the Tor Project's bulk exit list](https://check.torproject.org/torbulkexitlist)
 
 Lookups that fail are treated as unknown, never as a sign, so an outage at a source can only make the score lower.
 

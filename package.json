@@ -1,7 +1,7 @@
 {
   "name": "iptrust",
-  "version": "0.1.0",
-  "description": "Tell a real home or mobile connection from a server, VPN, proxy or account farm. No API keys, no database downloads: ASN, registry, reverse DNS and public network lists.",
+  "version": "0.2.0",
+  "description": "Tell a real home or mobile connection from a server, VPN, proxy, Tor exit or account farm. No API keys, no database downloads: ASN, registry, reverse DNS and public network lists.",
   "type": "module",
   "license": "MIT",
   "homepage": "https://github.com/RPGForgeAI/iptrust#readme",
@@ -19,6 +19,7 @@
     "hosting",
     "ip",
     "signup",
+    "tor",
     "vpn-detection",
     "vps"
   ],
