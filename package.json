@@ -1,0 +1,52 @@
+{
+  "name": "iptrust",
+  "version": "0.1.0",
+  "description": "Tell a real home or mobile connection from a server, VPN, proxy or account farm. No API keys, no database downloads: ASN, registry, reverse DNS and public network lists.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/RPGForgeAI/iptrust#readme",
+  "keywords": [
+    "abuse",
+    "account-farm",
+    "anti-fraud",
+    "asn",
+    "datacenter",
+    "disposable-email",
+    "fraud-detection",
+    "free-trial",
+    "ip-reputation",
+    "proxy-detection",
+    "hosting",
+    "ip",
+    "signup",
+    "vpn-detection",
+    "vps"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RPGForgeAI/iptrust.git"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "tsx --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.1",
+    "typescript": "^6.0.3",
+    "@types/node": "^26.1.1"
+  }
+}

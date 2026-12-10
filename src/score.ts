@@ -1,0 +1,160 @@
+import { normalizeIp, subnetKey } from './address.js';
+import { DISPOSABLE_EMAIL, TIMEZONE_REGION } from './data.js';
+import { networkLists } from './lists.js';
+import {
+  HOSTING_ASN_NAME,
+  HOSTING_PTR,
+  lookupAsn,
+  rdapLookup,
+  reverseDns,
+  type AsnInfo,
+} from './lookups.js';
+
+/**
+ * Counts of earlier events of the kind you are scoring (signups, logins, comments, orders).
+ * Score before recording the current one, so it is not counted.
+ */
+export interface EventHistory {
+  /** Events from this exact address in the last 24 hours. */
+  fromIp(ip: string): Promise<number>;
+  /** Events from this block (see `subnetKey`) in the last 24 hours. */
+  fromSubnet(subnet: string): Promise<number>;
+  /** Events site-wide in the last hour. */
+  lastHour(): Promise<number>;
+}
+
+export interface ScoreInput {
+  ip: string;
+  userAgent?: string | undefined;
+  acceptLanguage?: string | undefined;
+  email?: string | undefined;
+  /** IANA zone the browser reported (`Intl.DateTimeFormat().resolvedOptions().timeZone`). */
+  timezone?: string | undefined;
+}
+
+export interface Verdict {
+  score: number;
+  /** Each rule that fired, with its points: "hosting network (AS16509 AMAZON-02) (+5)". */
+  signals: string[];
+  /** Score reached the threshold. Best used to hold back something abusable (a free trial, a
+   * rate limit, a review queue), not to refuse the person outright. */
+  risky: boolean;
+  asn: AsnInfo | null;
+}
+
+export interface Lookups {
+  asn(ip: string): Promise<AsnInfo | null>;
+  ptr(ip: string): Promise<string | null>;
+  rdapHost(ip: string): Promise<boolean>;
+  hostingAsns(): Promise<Set<string>>;
+  eyeballAsns(): Promise<Set<string>>;
+  contentAsns(): Promise<Set<string>>;
+}
+
+export interface IpTrustOptions {
+  /** Without it the clustering and velocity rules are skipped. */
+  history?: EventHistory;
+  /** Score at which `risky` turns true. Default 5. */
+  threshold?: number;
+  /** Who you are, sent to PeeringDB as its docs ask: "myapp (+https://example.com)". */
+  contact?: string;
+  /** Added to the built-in throwaway inbox domains. */
+  disposableDomains?: Iterable<string>;
+  /** Replace any network lookup, for tests or your own data. */
+  lookups?: Partial<Lookups>;
+}
+
+export interface IpTrust {
+  score(input: ScoreInput): Promise<Verdict>;
+  /** Load the network lists now and every twelve hours; returns a stop function. */
+  warm(): () => void;
+  readonly threshold: number;
+}
+
+/**
+ * Every rule is worth less than the default threshold except a hosting network and a crowded
+ * block, so a risky verdict means a rented server, a filling block, or two things agreeing.
+ */
+export function createIpTrust(options: IpTrustOptions = {}): IpTrust {
+  const threshold = options.threshold ?? 5;
+  const lists = networkLists(options.contact ?? 'iptrust (+https://github.com/RPGForgeAI/iptrust)');
+  const look: Lookups = {
+    asn: lookupAsn,
+    ptr: reverseDns,
+    rdapHost: rdapLookup(),
+    hostingAsns: lists.hostingAsns,
+    eyeballAsns: lists.eyeballAsns,
+    contentAsns: lists.contentAsns,
+    ...options.lookups,
+  };
+  const disposable = new Set([...DISPOSABLE_EMAIL, ...(options.disposableDomains ?? [])]);
+  const history = options.history;
+
+  async function score(input: ScoreInput): Promise<Verdict> {
+    const ip = normalizeIp(input.ip) ?? input.ip;
+    const signals: string[] = [];
+    let total = 0;
+    const add = (points: number, reason: string) => {
+      total += points;
+      signals.push(`${reason} (+${points})`);
+    };
+
+    // 1. Who owns the address. Matched by AS number, never by operator name alone, and a listed AS
+    // with millions of measured users is a carrier whatever the list says (it lists MTN Nigeria).
+    const asn = await look.asn(ip);
+    const carrier = asn !== null && (await look.eyeballAsns()).has(asn.number);
+    const listed = asn !== null && !carrier && (await look.hostingAsns()).has(asn.number);
+    const named = asn !== null && !carrier && HOSTING_ASN_NAME.test(asn.name);
+    if (listed || named) add(5, `hosting network (AS${asn?.number} ${asn?.name})`);
+    // The registry check is not gated on the carrier veto: it reads the block, which catches EC2
+    // space announced from a carrier's AS while that carrier's own subscriber blocks stay clean.
+    else if (await look.rdapHost(ip)) add(5, 'registry names this block as hosting');
+    else if (asn && (await look.contentAsns()).has(asn.number))
+      add(5, `network self-declared as content/hosting (AS${asn.number})`);
+
+    // 2. Reverse DNS naming a host. Only a positive match scores: clouds and ISPs alike often have none.
+    const ptr = await look.ptr(ip);
+    if (ptr !== null && HOSTING_PTR.test(ptr)) add(3, `hosting reverse DNS (${ptr})`);
+
+    if (history) {
+      // 3. A farm gets a block and hands out neighbours; per-address counts miss that.
+      const subnet = subnetKey(ip);
+      if (subnet) {
+        const near = await history.fromSubnet(subnet);
+        if (near >= 5) add(5, `${near} events from ${subnet} in 24h`);
+        else if (near >= 2) add(3, `${near} events from ${subnet} in 24h`);
+      }
+      // 4. Same address: households share one, so it is worth less than a spread across a block.
+      const same = await history.fromIp(ip);
+      if (same >= 3) add(4, `${same} events from this IP in 24h`);
+      else if (same >= 1) add(2, `${same} prior event from this IP in 24h`);
+    }
+
+    // 5. A person on a web page is using a browser, and browsers send Accept-Language.
+    const ua = input.userAgent?.trim() ?? '';
+    if (!ua) add(3, 'no user-agent');
+    else if (!/mozilla|safari|chrome|firefox|edge/i.test(ua)) add(3, 'non-browser user-agent');
+    if (!input.acceptLanguage) add(2, 'no accept-language');
+
+    // 6. Browser clock and address on different continents: a tiebreaker, never a reason alone.
+    if (asn?.country && input.timezone) {
+      const region = TIMEZONE_REGION[input.timezone.split('/')[0] ?? ''];
+      if (region && !region.includes(asn.country))
+        add(2, `timezone ${input.timezone} vs network in ${asn.country}`);
+    }
+
+    // 7. Throwaway inbox.
+    const domain = input.email?.split('@')[1]?.toLowerCase();
+    if (domain && disposable.has(domain)) add(4, `disposable email domain (${domain})`);
+
+    // 8. A burst site-wide, which catches a spread whose addresses each look clean.
+    if (history) {
+      const hour = await history.lastHour();
+      if (hour >= 30) add(3, `${hour} events site-wide in the last hour`);
+    }
+
+    return { score: total, signals, risky: total >= threshold, asn };
+  }
+
+  return { score, warm: lists.warm, threshold };
+}
