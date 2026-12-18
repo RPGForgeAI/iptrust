@@ -138,4 +138,4 @@ MIT.
 
 Made for [RPG Forge](https://rpgforge.ai), where it decides who gets the free trial credits for playing AI-run text RPGs.
 
-[![RPG Forge: create and play AI text RPGs at rpgforge.ai](https://raw.githubusercontent.com/RPGForgeAI/iptrust/main/media/rpgforge-banner.webp)](https://rpgforge.ai)
+[![RPG Forge: create and play AI text RPGs at rpgforge.ai](https://raw.githubusercontent.com/RPGForgeAI/iptrust/main/media/worlds-og-1200x630.png)](https://rpgforge.ai)
