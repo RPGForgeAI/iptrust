@@ -1,5 +1,7 @@
 # iptrust
 
+> Built for [RPG Forge](https://rpgforge.ai), where you can create and play AI-run text RPGs. iptrust decides who gets its free trial credits.
+
 **Is this a person at home, or a server pretending to be one?**
 
 `iptrust` scores an IP address, plus the headers your request already has, for the signs of a VPS, a VPN or proxy exit, or an account farm. You don't need API keys, a paid service, or a database file to download and keep updated. It reads public data: who owns the address (ASN), what the regional registry says the block is for, its reverse DNS, and five public lists that it refreshes itself.
